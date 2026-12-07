@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Check out selected branch
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -66,7 +68,6 @@ jobs:
         run: |
           set -uo pipefail
 
-          # The GitHub-hosted runner is temporary; do not reuse an old Pyrogram session.
           rm -f zipBot.session zipBot.session-journal
 
           echo "Starting the test bot for ${MINS} minute(s)..."
