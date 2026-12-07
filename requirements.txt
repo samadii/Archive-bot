@@ -1,6 +1,6 @@
-async-lru==1.0.2
-pony==0.7.14
+async-lru==2.0.5
+pony==0.7.19
 pyaes==1.6.1
-Pyrogram==1.2.9
+Pyrogram==2.0.106
 PySocks==1.7.1
-TgCrypto==1.2.2
+TgCrypto==1.2.5

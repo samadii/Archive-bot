@@ -1,109 +1,197 @@
+import logging
+import os
+import shutil
+import time
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
 from pyrogram import Client, filters, types
 
-from zipfile import ZipFile
-from os import remove, rmdir, mkdir
+from utils import (
+    Msg,
+    UploadProgress,
+    User,
+    db_session,
+    dir_work,
+    get_user_lock,
+    list_dir,
+    zip_work,
+)
 
-from utils import zip_work, dir_work, up_progress, list_dir, Msg, db_session, User, commit
+MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024
+MAX_FILES = 500
+
+
+def _set_user_status(uid: int, status: int) -> None:
+    with db_session:
+        user = User.get(uid=uid)
+        if user is None:
+            User(uid=uid, status=status)
+        else:
+            user.status = status
+
+
+def _safe_archive_path(uid: int, command: list) -> str:
+    if len(command) < 2:
+        return zip_work(uid)
+
+    # Do not allow a custom archive name to escape the static directory.
+    name = Path(command[1]).name
+    if not name or name in {".", ".."}:
+        return zip_work(uid)
+    if not name.lower().endswith(".zip"):
+        name += ".zip"
+    return str(Path("static") / name)
 
 
 @Client.on_message(filters.command("start"))
 def start(_, msg: types.Message):
-    """ reply start message and add the user to database """
     uid = msg.from_user.id
-
-    with db_session:
-        if not User.get(uid=uid):
-            User(uid=uid, status=0)  # Initializing the user on database
-            commit()
-
-    msg.reply(Msg.start(msg))
+    with get_user_lock(uid):
+        with db_session:
+            if User.get(uid=uid) is None:
+                User(uid=uid, status=0)
+        msg.reply_text(Msg.start(msg))
 
 
 @Client.on_message(filters.command("zip"))
 def start_zip(_, msg: types.Message):
-    """ starting get files to archive """
     uid = msg.from_user.id
+    with get_user_lock(uid):
+        _set_user_status(uid, 1)
 
-    msg.reply(Msg.zip)
+        folder = Path(dir_work(uid))
+        if folder.exists():
+            shutil.rmtree(folder)
+        folder.mkdir(parents=True, exist_ok=True)
 
-    with db_session:
-        User.get(uid=uid).status = 1  # change user-status to "INSERT"
-        commit()
+        # Remove a stale archive from a previous interrupted attempt.
+        old_archive = Path(zip_work(uid))
+        if old_archive.exists():
+            old_archive.unlink()
 
-    try:
-        mkdir(dir_work(uid))  # create static-folder for user
-
-    except FileExistsError:  # in case the folder already exist
-        for file in list_dir(uid):
-            remove(dir_work(uid) + file)  # delete all file from folder
-        rmdir(dir_work(uid))  # delete folder
-        mkdir(dir_work(uid))
+        msg.reply_text(Msg.zip)
 
 
 @Client.on_message(filters.media)
 def enter_files(_, msg: types.Message):
-    """ download files """
-    uid = msg.from_user.id
+    user = msg.from_user
+    if user is None:
+        return
 
-    with db_session:
-        usr = User.get(uid=uid)
-        if usr.status == 1:  # check if user-status is "INSERT"
+    uid = user.id
+    with get_user_lock(uid):
+        with db_session:
+            usr = User.get(uid=uid)
+            collecting = usr is not None and usr.status == 1
 
-            type = msg.document or msg.video or msg.photo or msg.audio
+        if not collecting:
+            msg.reply_text(Msg.send_zip)
+            return
 
-            if type.file_size > 2097152000:
-                msg.reply(Msg.too_big)
-            elif len(list_dir(uid)) > 500:
-                msg.reply(Msg.too_much)
-            else:
-                downsts = msg.reply(Msg.downloading, True)  # send status-download message
-                msg.download(dir_work(uid))
+        media = msg.document or msg.video or msg.photo or msg.audio
+        if media is None:
+            return
 
-                downsts.delete()  # delete status-download message
+        file_size = getattr(media, "file_size", None) or 0
+        if file_size > MAX_FILE_SIZE:
+            msg.reply_text(Msg.too_big)
+            return
 
-        else:
-            msg.reply(Msg.send_zip)  # if user-status is not "INSERT"
+        if len(list_dir(uid)) >= MAX_FILES:
+            msg.reply_text(Msg.too_much)
+            return
+
+        status_message = msg.reply_text(Msg.downloading)
+        try:
+            downloaded_path = msg.download(file_name=dir_work(uid))
+            if not downloaded_path:
+                msg.reply_text("The file could not be downloaded. Please try again.")
+        except Exception:
+            logging.exception("Download failed for user %s", uid)
+            msg.reply_text("The file download failed. Please try again.")
+        finally:
+            try:
+                status_message.delete()
+            except Exception:
+                logging.exception("Could not delete download status message")
 
 
 @Client.on_message(filters.command("stopzip"))
 def stop_zip(_, msg: types.Message):
-    """ exit from insert mode and send the archive """
     uid = msg.from_user.id
+    with get_user_lock(uid):
+        with db_session:
+            usr = User.get(uid=uid)
+            if usr is None or usr.status != 1:
+                msg.reply_text(Msg.send_zip)
+                return
+            usr.status = 0
 
-    if len(msg.command) == 1:
-        zip_path = zip_work(uid)
-    else:
-        zip_path = "static/" + msg.command[1]  # costume zip-file name
-
-    with db_session:
-        usr = User.get(uid=uid)
-        if usr.status == 1:
-            usr.status = 0  # change user-status to "NOT-INSERT"
-            commit()
-        else:
-            msg.reply(Msg.send_zip)
+        files = list_dir(uid)
+        if not files:
+            msg.reply_text(Msg.zero_files)
+            shutil.rmtree(dir_work(uid), ignore_errors=True)
             return
 
-    stsmsg = msg.reply(Msg.zipping.format(len(list_dir(uid))))  # send status-message "ZIPPING" and count files
+        archive_path = _safe_archive_path(uid, msg.command)
+        Path(archive_path).parent.mkdir(parents=True, exist_ok=True)
+        status_message = msg.reply_text(Msg.zipping.format(len(files)))
 
-    if not list_dir(uid):  # if len files is zero
-        msg.reply(Msg.zero_files)
-        rmdir(dir_work(uid))
-        return
+        try:
+            # Always create a fresh archive; never append to an old/partial ZIP.
+            with ZipFile(archive_path, "w", compression=ZIP_DEFLATED) as archive:
+                for file_name in files:
+                    source = Path(dir_work(uid)) / file_name
+                    archive.write(source, arcname=file_name)
 
-    for file in list_dir(uid):
-        with ZipFile(zip_path, "a") as zip:
-            zip.write(f"{dir_work(uid)}/{file}")  # add files to zip-archive
-        remove(f"{dir_work(uid)}{file}")  # delete files that added
+            if os.path.getsize(archive_path) > MAX_FILE_SIZE:
+                raise ValueError("The generated ZIP exceeds Telegram's 2GB upload limit.")
 
-    stsmsg.edit_text(Msg.uploading)  # change status-msg to "UPLOADING"
+            status_message.edit_text(Msg.uploading)
+            sent_message = None
+            for attempt in range(1, 3):
+                try:
+                    sent_message = msg.reply_document(
+                        document=archive_path,
+                        progress=UploadProgress(status_message),
+                    )
+                    if sent_message is None:
+                        raise RuntimeError("Telegram upload was stopped before completion.")
+                    break
+                except AttributeError as exc:
+                    # Pyrogram 1.x could reach SendMedia with file=None after an
+                    # interrupted save_file operation. Retry this exact failure once.
+                    is_empty_upload = (
+                        "'NoneType' object has no attribute 'write'" in str(exc)
+                    )
+                    if not is_empty_upload or attempt == 2:
+                        raise
+                    logging.exception(
+                        "Pyrogram returned an empty uploaded-file handle; retrying once"
+                    )
+                    time.sleep(2)
 
-    try:
-        msg.reply_document(zip_path, progress=up_progress,  # send the zip-archive
-                           progress_args=(stsmsg,))
-    except ValueError as e:
-        msg.reply(Msg.unknow_error.format(str(e)))
+        except Exception as exc:
+            logging.exception("Archive upload failed for user %s", uid)
+            # Keep the source files and ZIP so the user can retry /stopzip.
+            _set_user_status(uid, 1)
+            try:
+                msg.reply_text(Msg.unknow_error.format(str(exc)))
+            except Exception:
+                logging.exception("Could not report archive failure")
+            return
 
-    stsmsg.delete()  # delete the status-msg
-    remove(zip_path)  # delete the zip-archive
-    rmdir(dir_work(uid))  # delete the static-folder
+        else:
+            # Only delete data after Telegram confirms the upload succeeded.
+            try:
+                Path(archive_path).unlink(missing_ok=True)
+                shutil.rmtree(dir_work(uid), ignore_errors=True)
+            except Exception:
+                logging.exception("Could not clean up archive files for user %s", uid)
+
+        finally:
+            try:
+                status_message.delete()
+            except Exception:
+                logging.exception("Could not delete archive status message")

@@ -1,0 +1,84 @@
+name: Run Archive Bot (Test)
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "How many minutes should the test bot run? (1–300)"
+        required: true
+        default: "30"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+
+    steps:
+      - name: Check out selected branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Validate test settings
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          MINS: ${{ inputs.duration_minutes }}
+        run: |
+          set -euo pipefail
+
+          for name in API_ID API_HASH BOT_TOKEN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing required repository secret: $name"
+              exit 1
+            fi
+          done
+
+          if ! [[ "$API_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::API_ID must contain only digits."
+            exit 1
+          fi
+
+          if ! [[ "$MINS" =~ ^[0-9]+$ ]] || [ "$MINS" -lt 1 ] || [ "$MINS" -gt 300 ]; then
+            echo "::error::duration_minutes must be between 1 and 300."
+            exit 1
+          fi
+
+      - name: Run Archive Bot
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          MINS: ${{ inputs.duration_minutes }}
+        run: |
+          set -uo pipefail
+
+          rm -f zipBot.session zipBot.session-journal
+
+          echo "Starting the test bot for ${MINS} minute(s)..."
+          set +e
+          timeout --signal=INT --kill-after=30s "${MINS}m" python -u main.py
+          status=$?
+          set -e
+
+          if [ "$status" -eq 124 ] || [ "$status" -eq 130 ]; then
+            echo "The requested test duration ended; the bot was stopped."
+            exit 0
+          fi
+
+          exit "$status"
