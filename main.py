@@ -1,19 +1,21 @@
 import os
+
 from pyrogram import Client
-from os import mkdir
-
-app_id = int(os.environ.get("API_ID", 12345))
-app_key = os.environ.get('API_HASH')
-token = os.environ.get('BOT_TOKEN')
-
-app = Client("zipBot", app_id, app_key, bot_token=token)
 
 
-if __name__ == '__main__':
+app_id = int(os.environ["API_ID"])
+app_key = os.environ["API_HASH"]
+token = os.environ["BOT_TOKEN"]
 
-    try:
-        mkdir("static")  # create static files folder
-    except FileExistsError:
-        pass
+app = Client(
+    "zipBot",
+    app_id,
+    app_key,
+    bot_token=token,
+    plugins={"root": "bot"},
+)
 
+
+if __name__ == "__main__":
+    os.makedirs("static", exist_ok=True)
     app.run()
