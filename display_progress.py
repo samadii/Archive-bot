@@ -1,3 +1,9 @@
+# Adapted from display_progress.py in:
+# https://github.com/samadii/VidSubExtract-Bot
+# Original copyright: (c) Shrimadhav U K
+# Upstream project license: GNU GPL v3. This version was modified for
+# Archive-bot's synchronous Pyrogram Client and uses Message.edit_text().
+
 import math
 import time
 
