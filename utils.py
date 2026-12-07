@@ -1,7 +1,7 @@
 import logging
 import time
 from pathlib import Path
-from threading import RLock
+from threading import Lock, RLock
 from typing import Dict
 
 from pony.orm import *
@@ -22,21 +22,22 @@ db.generate_mapping(create_tables=True)
 
 # ========= per-user operation locks =========
 _user_locks: Dict[int, RLock] = {}
+_user_locks_guard = Lock()
 
 
 def get_user_lock(uid: int) -> RLock:
-    # Lock creation is protected by the GIL for this simple in-process registry.
-    lock = _user_locks.get(uid)
-    if lock is None:
-        lock = RLock()
-        _user_locks[uid] = lock
-    return lock
+    with _user_locks_guard:
+        lock = _user_locks.get(uid)
+        if lock is None:
+            lock = RLock()
+            _user_locks[uid] = lock
+        return lock
 
 
 # ========= paths and helpers =========
 def dir_work(uid: int) -> str:
     """Return the directory used to collect one user's files."""
-    return f"static/{uid}"
+    return f"static/{uid}/"
 
 
 def zip_work(uid: int) -> str:
