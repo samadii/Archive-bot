@@ -7,7 +7,6 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from pyrogram import Client, filters, types
 
-from display_progress import progress_for_pyrogram
 from utils import (
     Msg,
     UploadProgress,
@@ -105,16 +104,7 @@ def enter_files(_, msg: types.Message):
 
         status_message = msg.reply_text(Msg.downloading)
         try:
-            downloaded_path = msg.download(
-                file_name=dir_work(uid),
-                progress=progress_for_pyrogram,
-                progress_args=(
-                    "Download",
-                    status_message,
-                    time.time(),
-                    {"last_edit": 0.0},
-                ),
-            )
+            downloaded_path = msg.download(file_name=dir_work(uid))
             if not downloaded_path:
                 msg.reply_text("The file could not be downloaded. Please try again.")
         except Exception:
